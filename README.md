@@ -11,7 +11,7 @@ Adds a **Terrain** dropdown and **Apply (10k Wealth)** button directly to the **
 
 The controls hide themselves whenever **Spacemaster** mode is turned on so they never overlap Spacemaster's own row controls.
 
-<img width="1042" height="865" alt="Screenshot 2026-12-16 002848" src="https://github.com/user-attachments/assets/ec4ef618-e7eb-4de5-83e8-99c6afdae2c5" />
+<img width="1037" height="861" alt="Screenshot 2026-12-16 003036" src="https://github.com/user-attachments/assets/20ccda10-60be-46ba-a5f4-dcfbfa5e01cc" />
 
 
 > [!CAUTION]
