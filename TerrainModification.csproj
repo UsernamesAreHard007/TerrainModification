@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>TerrainModification</AssemblyName>
+    <RootNamespace>TerrainModificationMod</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Platforms>AnyCPU</Platforms>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version>1.0.0</Version>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    
+    <!-- Folder containing Aurora.exe, AuroraPatch.exe and 0Harmony.dll:
+           dotnet build -c Release -p:AuroraRoot="C:\Games\Aurora" -->
+    <AuroraRoot Condition="'$(AuroraRoot)' == ''">$(MSBuildProjectDirectory)\..\..</AuroraRoot>
+  </PropertyGroup>
+
+  <Target Name="CheckAuroraRoot" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(AuroraRoot)\Aurora.exe')"
+           Text="Aurora.exe not found under AuroraRoot='$(AuroraRoot)'. Pass the correct folder, e.g. -p:AuroraRoot=&quot;C:\Games\Aurora&quot;" />
+    <Error Condition="!Exists('$(AuroraRoot)\AuroraPatch.exe')"
+           Text="AuroraPatch.exe not found under AuroraRoot='$(AuroraRoot)'." />
+    <Error Condition="!Exists('$(AuroraRoot)\0Harmony.dll')"
+           Text="0Harmony.dll not found under AuroraRoot='$(AuroraRoot)'." />
+    <Error Condition="!Exists('$(AuroraRoot)\System.Data.SQLite.dll')"
+           Text="System.Data.SQLite.dll not found under AuroraRoot='$(AuroraRoot)'." />
+  </Target>
+
+  <ItemGroup>
+    <!-- Private=false: nothing is copied into the patch folder (a duplicate 0Harmony.dll
+         there would be loaded twice). -->
+    <Reference Include="Aurora">
+      <HintPath>$(AuroraRoot)\Aurora.exe</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AuroraPatch">
+      <HintPath>$(AuroraRoot)\AuroraPatch.exe</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(AuroraRoot)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Aurora's own SQLite copy, so it matches the native interop already loaded. -->
+    <Reference Include="System.Data.SQLite">
+      <HintPath>$(AuroraRoot)\System.Data.SQLite.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+
+  <Target Name="DeployToPatchesFolder" AfterTargets="Build">
+    <PropertyGroup>
+      <PatchDeployDir>$(AuroraRoot)\Patches\TerrainModification</PatchDeployDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(PatchDeployDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(PatchDeployDir)" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(PatchDeployDir)" />
+  </Target>
+
+</Project>
