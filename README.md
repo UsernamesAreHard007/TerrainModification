@@ -9,7 +9,10 @@ Adds a **Terrain** dropdown and **Apply (10k Wealth)** button directly to the **
 | **Terrain Dropdown** | Economics window → Environment tab (top row) | Lists all terrain types valid for the selected colony's body (matching base terrain family, temperature, atmosphere, hydrographics, and gas rules) |
 | **Apply (`10k Wealth`)** | Next to the Terrain dropdown | Immediately switches the body's terrain, deducts **10,000 wealth**, and logs the expense under **Terrain Modification** in your empire's wealth ledger |
 
-The controls automatically match your active UI theme colours (`AuroraConfig.xml`) and hide themselves whenever **Spacemaster** mode is turned on so they never overlap Spacemaster's own row controls.
+The controls hide themselves whenever **Spacemaster** mode is turned on so they never overlap Spacemaster's own row controls.
+
+<img width="1042" height="865" alt="Screenshot 2026-12-16 002848" src="https://github.com/user-attachments/assets/ec4ef618-e7eb-4de5-83e8-99c6afdae2c5" />
+
 
 > [!CAUTION]
 > **Do not report bugs on a modded save file.** Never submit bug reports to the Aurora developer using a save file created or played with this (or any other) mod installed.
@@ -26,3 +29,12 @@ In vanilla Aurora, terraforming alters atmospheric gases and temperature, but a 
    ```text
    [TerrainModification] Wealth category 'Terrain Modification' (ID 61) ready.
    [TerrainModification] Watching for the Economics window.
+
+## Building from source
+
+If you prefer to compile the mod yourself:
+
+1. Ensure the **.NET Framework 4.8 targeting pack** and **.NET SDK** are installed.
+2. Clone or download this repository, open a terminal in the project folder, and run:
+   ```powershell
+   dotnet build -c Release -p:AuroraRoot="C:\Path\To\Aurora"
