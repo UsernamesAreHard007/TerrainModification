@@ -229,8 +229,8 @@ namespace TerrainModificationMod
         /// nothing better fits a body, so by default they are not offered.</summary>
         public const bool IncludeFallbackTerrains = false;
 
-        /// <summary>DIM_WealthUse ID for the expense line on the Wealth screen. 3.3.1's own IDs run 1-55;
-        /// 60 is used by Idle Construction Wealth.</summary>
+        /// <summary>DIM_WealthUse ID for the expense line on the Wealth screen. Aurora 3.3.1's own IDs run 1-55, so 61 is this
+        /// mod's own row. It is stored in the wealth ledger of saved games: don't change it once you have terrain changes recorded.</summary>
         public const int WealthUseId = 61;
         public const string WealthUseName = "Terrain Modification";
         public const double WealthUseDisplayOrder = 27.5;
@@ -249,6 +249,18 @@ namespace TerrainModificationMod
         private static bool _disabled;
         private static bool _loggedError;
         private static bool _loggedLayout;
+        private static readonly HashSet<string> _listErrors = new HashSet<string>();
+        private static bool _rebuildingList;
+        private sealed class AppliedChange { public object Body, Terrain; public string Colony, TerrainName; public int TicksLeft; }
+        private static readonly List<AppliedChange> _applied = new List<AppliedChange>();
+        private const int WatchTicks = 240;        // 240 x 500 ms = two minutes
+        private static string _lastStateKey;
+        private static int _stateLogs;
+        private static ToolTip _tip;
+        private static Button _referenceButton;
+
+        /// <summary>One shared tooltip, created lazily so it is always made on the UI thread.</summary>
+        private static ToolTip Tip { get { return _tip ?? (_tip = new ToolTip()); } }
 
         // ------------------------------------------------------------------ wealth category
 
@@ -349,7 +361,29 @@ namespace TerrainModificationMod
             _timer = new Timer { Interval = 500 };
             _timer.Tick += (s, e) => Tick();
             _timer.Start();
+            Owner.LogInfo("[TerrainModification] Version " + typeof(TerrainChanger).Assembly.GetName().Version + " loaded.");
             Owner.LogInfo("[TerrainModification] Watching for the Economics window.");
+        }
+
+        /// <summary>For two minutes after each Apply, check the terrain is still what was set. If anything else changes it (another
+        /// mod, or Aurora's own code), say so in the log, naming old and new, instead of leaving a silent "it didn't stick".</summary>
+        private static void CheckAppliedChanges()
+        {
+            if (_applied.Count == 0 || _binding == null) return;
+            for (int i = _applied.Count - 1; i >= 0; i--)
+            {
+                AppliedChange a = _applied[i];
+                object now = _binding.BodyTerrain.GetValue(a.Body);
+                if (!ReferenceEquals(now, a.Terrain))
+                {
+                    string nowName = now == null ? "(none)" : (string)_binding.TerrainName.GetValue(now, null);
+                    Owner.LogError(string.Format("[TerrainModification] {0}: the terrain you applied ({1}) was changed to {2} about {3} seconds later " +
+                        "by something other than this mod. Another mod, or Aurora itself, is overwriting it.",
+                        a.Colony, a.TerrainName, nowName, (WatchTicks - a.TicksLeft) / 2));
+                    _applied.RemoveAt(i);
+                }
+                else if (--a.TicksLeft <= 0) _applied.RemoveAt(i);
+            }
         }
 
         private static void Tick()
@@ -357,6 +391,7 @@ namespace TerrainModificationMod
             if (_disabled) return;
             try
             {
+                CheckAppliedChanges();
                 foreach (Form form in Application.OpenForms.Cast<Form>().ToList())
                 {
                     Control gasCheck = FindByName(form, "chkAddGas");
@@ -434,10 +469,144 @@ namespace TerrainModificationMod
             object race = colony == null ? null : _binding.ColonyRace.GetValue(colony);
 
             RefreshChoices(combo, body);
+            UpdateButton(combo, button, colony, race);
+        }
 
+        private enum ApplyState { Ready, NoColony, NoTerrains, NothingPicked, PickedCurrent, TooPoor }
+
+        /// <summary>
+        /// The Apply button, painted by the mod itself so its two states are unmistakable under any theme. (A flat button drawn by
+        /// Windows renders its disabled text in a dark grey, which on Aurora's near-black theme is practically invisible: it looked
+        /// permanently "greyed" whether or not it could be used.) Ready = green with white text; not ready = the theme's own
+        /// colours, dimmed but readable. The text itself says what is missing.
+        /// </summary>
+        private sealed class ApplyButton : Button
+        {
+            private bool _hot, _down;
+
+            public ApplyButton()
+            {
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                         ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hot = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
+            protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+            protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+            protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+            internal static Color Blend(Color from, Color to, double amount)
+            {
+                return Color.FromArgb(
+                    (int)Math.Round(from.R + (to.R - from.R) * amount),
+                    (int)Math.Round(from.G + (to.G - from.G) * amount),
+                    (int)Math.Round(from.B + (to.B - from.B) * amount));
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Color themeBack = BackColor.A == 0 && Parent != null ? Parent.BackColor : BackColor;
+                Color themeFore = ForeColor;
+                Color fill, text, border;
+                if (Enabled)
+                {
+                    fill = _down ? Color.FromArgb(28, 96, 44) : _hot ? Color.FromArgb(54, 150, 76) : Color.FromArgb(40, 124, 60);
+                    text = Color.White;
+                    border = Color.FromArgb(140, 220, 160);
+                }
+                else
+                {
+                    fill = themeBack;
+                    text = Blend(themeFore, themeBack, 0.45);      // clearly legible, clearly dimmer than the live state
+                    border = Blend(themeFore, themeBack, 0.65);
+                }
+
+                Graphics g = e.Graphics;
+                using (var brush = new SolidBrush(fill)) g.FillRectangle(brush, ClientRectangle);
+                using (var pen = new Pen(border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                TextRenderer.DrawText(g, Text, Font, ClientRectangle, text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            }
+        }
+
+        /// <summary>Every text the button can show, used to size it once so it never needs to move.</summary>
+        private static readonly string[] AllStatusTexts =
+        {
+            "Apply (10k Wealth)", "No colony", "No valid terrain", "Pick a terrain", "Pick a new terrain",
+            "Need 10k (have 999.9k)", "Need 10k (have 99.9m)"
+        };
+
+        private static string StatusText(ApplyState state, decimal wealth)
+        {
+            switch (state)
+            {
+                case ApplyState.Ready: return "Apply (" + ShortCost() + " Wealth)";
+                case ApplyState.NoColony: return "No colony";
+                case ApplyState.NoTerrains: return "No valid terrain";
+                case ApplyState.NothingPicked: return "Pick a terrain";
+                case ApplyState.PickedCurrent: return "Pick a new terrain";
+                default: return "Need " + ShortCost() + " (have " + ShortAmount(wealth) + ")";
+            }
+        }
+
+        /// <summary>1234 -> "1.2k", 8420000 -> "8.4m", 950 -> "950".</summary>
+        private static string ShortAmount(decimal value)
+        {
+            if (value >= 1000000000m) return Trim(value / 1000000000m) + "b";
+            if (value >= 1000000m) return Trim(value / 1000000m) + "m";
+            if (value >= 1000m) return Trim(value / 1000m) + "k";
+            return decimal.Truncate(value).ToString("0");
+        }
+
+        private static string Trim(decimal v) { return v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture); }
+
+        /// <summary>Works out whether Apply can be used right now and, if not, why. The reason is shown in the button's tooltip, and
+        /// every change of state is written to AuroraPatch.log once (not every tick), so "why is it grey?" always has an answer.</summary>
+        private static void UpdateButton(ComboBox combo, Button button, object colony, object race)
+        {
             var chosen = combo.SelectedItem as Choice;
-            bool canAfford = race != null && (decimal)_binding.RaceWealth.GetValue(race) >= Cost;
-            button.Enabled = chosen != null && !chosen.IsCurrent && canAfford;
+            decimal wealth = race == null ? 0m : (decimal)_binding.RaceWealth.GetValue(race);
+
+            ApplyState state;
+            string reason;
+            if (colony == null) { state = ApplyState.NoColony; reason = "No colony is selected."; }
+            else if (combo.Items.Count == 0) { state = ApplyState.NoTerrains; reason = "Aurora lists no valid terrain types for this body."; }
+            else if (chosen == null) { state = ApplyState.NothingPicked; reason = "Pick a terrain from the dropdown."; }
+            else if (chosen.IsCurrent) { state = ApplyState.PickedCurrent; reason = "Pick a terrain other than the current one (" + chosen.Name + ")."; }
+            else if (wealth < Cost) { state = ApplyState.TooPoor; reason = "Not enough wealth: you have " + wealth.ToString("N0") + ", " + Cost.ToString("N0") + " needed."; }
+            else { state = ApplyState.Ready; reason = "Change this body's terrain to " + chosen.Name + " for " + Cost.ToString("N0") + " wealth. Takes effect immediately."; }
+
+            bool enabled = state == ApplyState.Ready;
+            if (button.Enabled != enabled) button.Enabled = enabled;
+            string label = StatusText(state, wealth);
+            if (button.Text != label) button.Text = label;
+            if (Tip.GetToolTip(button) != reason) Tip.SetToolTip(button, reason);
+
+            string key = state + "|" + (chosen == null ? "" : chosen.Name) + "|" + combo.Items.Count;
+            if (key != _lastStateKey && _stateLogs < 300)
+            {
+                _lastStateKey = key;
+                _stateLogs++;
+                Owner.LogInfo(string.Format("[TerrainModification] Apply is {0} ({1}). Colony: {2}; selected: {3}; {4} choice(s); wealth {5:N0}.",
+                    enabled ? "ENABLED" : "disabled", state,
+                    colony == null ? "none" : (string)_binding.ColonyName.GetValue(colony, null),
+                    chosen == null ? "none" : chosen.Name, combo.Items.Count, wealth));
+            }
+        }
+
+        /// <summary>The player changed the dropdown: update Apply immediately rather than waiting for the next timer tick.</summary>
+        private static void OnSelectionChanged(Form form, ComboBox combo, Button button)
+        {
+            if (_rebuildingList || _binding == null) return;
+            try
+            {
+                object colony = _binding.FormColony.GetValue(form);
+                object race = colony == null ? null : _binding.ColonyRace.GetValue(colony);
+                UpdateButton(combo, button, colony, race);
+            }
+            catch (Exception e) { LogOnce("Selection change threw (logged once): " + e); }
         }
 
         /// <summary>Rebuilds the dropdown only when the list of valid terrains (or the current terrain) has actually changed, and
@@ -448,7 +617,15 @@ namespace TerrainModificationMod
 
             List<Choice> fresh;
             try { fresh = BuildChoices(body); }
-            catch (Exception) { return; }          // the game was in the middle of updating the body; try again next tick
+            catch (Exception e)
+            {
+                // The game may be in the middle of updating the body; keep the list we have and try again next tick. If it keeps
+                // failing, the player would otherwise see a dropdown that never fills, so say so (once).
+                Exception root = e is System.Reflection.TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                if (_listErrors.Count < 5 && _listErrors.Add(root.GetType().Name + ": " + root.Message))
+                    Owner.LogError("[TerrainModification] Reading the valid-terrain list failed (each distinct error is logged once; will keep retrying): " + e);
+                return;
+            }
 
             var shown = combo.Items.Cast<Choice>().ToList();
             bool same = shown.Count == fresh.Count;
@@ -456,17 +633,27 @@ namespace TerrainModificationMod
                 same = ReferenceEquals(shown[i].Terrain, fresh[i].Terrain) && shown[i].IsCurrent == fresh[i].IsCurrent;
             if (same) return;
 
-            object keep = (combo.SelectedItem as Choice)?.Terrain;
-            combo.Items.Clear();
-            int selected = -1;
-            for (int i = 0; i < fresh.Count; i++)
+            var picked = combo.SelectedItem as Choice;
+            object keep = picked == null ? null : picked.Terrain;
+            string keepName = picked == null || picked.IsCurrent ? null : picked.Name;
+
+            _rebuildingList = true;      // clearing / refilling fires SelectedIndexChanged; don't act on the half-built list
+            try
             {
-                combo.Items.Add(fresh[i]);
-                if (ReferenceEquals(fresh[i].Terrain, keep) && !fresh[i].IsCurrent) selected = i;
-                if (selected < 0 && fresh[i].IsCurrent) selected = i;
+                combo.Items.Clear();
+                int selected = -1, current = -1;
+                for (int i = 0; i < fresh.Count; i++)
+                {
+                    combo.Items.Add(fresh[i]);
+                    if (fresh[i].IsCurrent) current = i;
+                    // Keep the player's pick: by object, or by name if the game handed back a different object for the same terrain.
+                    if (!fresh[i].IsCurrent && (ReferenceEquals(fresh[i].Terrain, keep) || (keepName != null && fresh[i].Name == keepName))) selected = i;
+                }
+                if (selected < 0) selected = current;
+                if (combo.Items.Count > 0) combo.SelectedIndex = Math.Max(0, selected);
+                combo.Enabled = combo.Items.Count > 0;
             }
-            if (combo.Items.Count > 0) combo.SelectedIndex = Math.Max(0, selected);
-            combo.Enabled = combo.Items.Count > 0;
+            finally { _rebuildingList = false; }
         }
 
         private static void BuildControls(Form form, Control host, Control row, Control gasCheck, Label sibling)
@@ -497,7 +684,7 @@ namespace TerrainModificationMod
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
             };
 
-            var button = new Button
+            var button = new ApplyButton
             {
                 Name = ButtonName,
                 Text = "Apply (" + ShortCost() + " Wealth)",
@@ -514,11 +701,19 @@ namespace TerrainModificationMod
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
             };
             button.FlatAppearance.BorderColor = gasCheck.ForeColor;
+            CopyButtonLook(button, FindReferenceButton(form, host), gasCheck, row);
             button.Click += (s, e) => OnApply(form, combo);
+            combo.SelectedIndexChanged += (s, e) => OnSelectionChanged(form, combo, button);
 
-            Size textSize = TextRenderer.MeasureText(button.Text, button.Font);
-            button.Width = textSize.Width + 18;
-            button.Height = Math.Max(Math.Max(combo.Height, textSize.Height + 8), 22);
+            int widest = 0, tallest = 0;
+            foreach (string t in AllStatusTexts)
+            {
+                Size m = TextRenderer.MeasureText(t, button.Font);
+                widest = Math.Max(widest, m.Width);
+                tallest = Math.Max(tallest, m.Height);
+            }
+            button.Width = widest + 18;
+            button.Height = Math.Max(Math.Max(combo.Height, tallest + 8), 22);
 
             host.Controls.Add(label);
             host.Controls.Add(combo);
@@ -530,10 +725,49 @@ namespace TerrainModificationMod
             host.SizeChanged += (s, e) => PositionControls(form, host);
             if (row != host) row.SizeChanged += (s, e) => PositionControls(form, host);
 
-            var tip = new ToolTip();
-            tip.SetToolTip(button, "Change this body's terrain to the selected type for " + Cost.ToString("N0") + " wealth. Takes effect immediately.");
-            tip.SetToolTip(combo, "The terrain types Aurora considers valid for this body (same base terrain type).");
+            Tip.SetToolTip(button, "Pick a terrain from the dropdown.");
+            Tip.SetToolTip(combo, "The terrain types Aurora considers valid for this body (same base terrain type).");
             Owner.LogInfo("[TerrainModification] Added the terrain controls to the Environment tab.");
+        }
+
+        /// <summary>One of Aurora's own buttons in this window (preferably on the same tab) to copy the look from, so ours is drawn the
+        /// way the game draws its buttons under the active theme: the same enabled and disabled appearance.</summary>
+        private static Button FindReferenceButton(Form form, Control host)
+        {
+            if (_referenceButton != null && !_referenceButton.IsDisposed && _referenceButton.FindForm() == form) return _referenceButton;
+
+            Button any = null, sameTab = null;
+            foreach (Control c in AllControls(form))
+            {
+                Button b = c as Button;
+                if (b == null || b.Name == ButtonName || b.Name.Length == 0) continue;
+                if (any == null) any = b;
+                for (Control p = b.Parent; p != null; p = p.Parent)
+                    if (p == host) { sameTab = b; break; }
+                if (sameTab != null) break;
+            }
+            _referenceButton = sameTab ?? any;
+            return _referenceButton;
+        }
+
+        /// <summary>Copies the visual style of Aurora's own button onto ours (only touching properties that differ). Falls back to
+        /// the colours of the row's check box and background if the window has no other button.</summary>
+        private static void CopyButtonLook(Button button, Button reference, Control gasCheck, Control row)
+        {
+            if (reference == null)
+            {
+                if (gasCheck != null && button.ForeColor != gasCheck.ForeColor)
+                {
+                    button.ForeColor = gasCheck.ForeColor;
+                    button.FlatAppearance.BorderColor = gasCheck.ForeColor;
+                }
+                if (button.BackColor != row.BackColor) button.BackColor = row.BackColor;
+                return;
+            }
+
+            if (button.BackColor != reference.BackColor) button.BackColor = reference.BackColor;
+            if (button.ForeColor != reference.ForeColor) button.ForeColor = reference.ForeColor;
+            if (!button.Font.Equals(reference.Font)) button.Font = reference.Font;
         }
 
         /// <summary>"10k" for round thousands, otherwise the plain number.</summary>
@@ -576,12 +810,7 @@ namespace TerrainModificationMod
                 if (combo.ForeColor != gasCombo.ForeColor) combo.ForeColor = gasCombo.ForeColor;
                 if (combo.BackColor != gasCombo.BackColor) combo.BackColor = gasCombo.BackColor;
             }
-            if (gasCheck != null && button.ForeColor != gasCheck.ForeColor)
-            {
-                button.ForeColor = gasCheck.ForeColor;
-                button.FlatAppearance.BorderColor = gasCheck.ForeColor;
-            }
-            if (button.BackColor != row.BackColor) button.BackColor = row.BackColor;
+            CopyButtonLook(button, FindReferenceButton(form, host), gasCheck, row);
 
             int labelTop = origin.Y + (maxAtm != null ? maxAtm.Top : 6);
             int comboTop = origin.Y + (gasCombo != null ? gasCombo.Top : 6);
@@ -656,11 +885,22 @@ namespace TerrainModificationMod
                 // routine writes every body's terrain back to the database, so nothing else is needed to make it stick.
                 string before = (string)_binding.TerrainName.GetValue(_binding.BodyTerrain.GetValue(body), null);
                 _binding.BodyTerrain.SetValue(body, chosen.Terrain);
+                _applied.RemoveAll(x => ReferenceEquals(x.Body, body));
+                _applied.Add(new AppliedChange
+                {
+                    Body = body, Terrain = chosen.Terrain, TerrainName = chosen.Name, TicksLeft = WatchTicks,
+                    Colony = (string)_binding.ColonyName.GetValue(colony, null)
+                });
 
                 Owner.LogInfo(string.Format("[TerrainModification] {0}: terrain {1} -> {2} for {3:N0} wealth.",
                     _binding.ColonyName.GetValue(colony, null), before, chosen.Name, Cost));
 
                 RefreshWindow(form);
+
+                // Rebuild the dropdown now, so the terrain just applied is marked "(current)" and Apply goes grey straight away
+                // instead of showing "ready" for it until the next timer tick.
+                RefreshChoices(combo, body);
+                OnSelectionChanged(form, combo, (Button)combo.Parent.Controls[ButtonName]);
             }
             catch (Exception e)
             {
